@@ -22,6 +22,58 @@ int is_transpose(int M, int N, int A[N][M], int B[M][N]);
 char transpose_submit_desc[] = "Transpose submission";
 void transpose_submit(int M, int N, int A[N][M], int B[M][N])
 {
+    int i, j, r, c, k;
+    int row[8];
+
+    if (M != 64 || N != 64) {
+        /* Keep eight destination rows active. Read a full source segment
+         * before any of its stores can evict the source line. */
+        for (j = 0; j < M; j += 8) {
+            for (r = 0; r < N; ++r) {
+                for (c = 0; c < 8 && j + c < M; ++c)
+                    row[c] = A[r][j + c];
+                for (c = 0; c < 8 && j + c < M; ++c)
+                    B[j + c][r] = row[c];
+            }
+        }
+        return;
+    }
+
+    /* At width 64, B rows four apart map to the same set. Work on
+     * four rows at a time within each 8-by-8 tile. */
+    for (i = 0; i < N; i += 8) {
+        for (j = 0; j < M; j += 8) {
+            /* Stage the upper-right quadrant beside the upper-left. */
+            for (r = 0; r < 4; ++r) {
+                for (c = 0; c < 8; ++c)
+                    row[c] = A[i + r][j + c];
+                for (c = 0; c < 4; ++c) {
+                    B[j + c][i + r] = row[c];
+                    B[j + c][i + r + 4] = row[c + 4];
+                }
+            }
+
+            /* Finish each B line before writing its conflicting partner. */
+            for (c = 0; c < 4; ++c) {
+                for (k = 0; k < 4; ++k)
+                    row[k] = A[i + k + 4][j + c];
+                for (k = 0; k < 4; ++k)
+                    row[k + 4] = B[j + c][i + k + 4];
+                for (k = 0; k < 4; ++k)
+                    B[j + c][i + k + 4] = row[k];
+                for (k = 0; k < 4; ++k)
+                    B[j + c + 4][i + k] = row[k + 4];
+            }
+
+            /* Transpose the lower-right quadrant directly. */
+            for (r = i + 4; r < i + 8; ++r) {
+                for (c = 4; c < 8; ++c)
+                    row[c] = A[r][j + c];
+                for (c = 4; c < 8; ++c)
+                    B[j + c][r] = row[c];
+            }
+        }
+    }
 }
 
 /*
